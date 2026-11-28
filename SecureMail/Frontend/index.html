@@ -7639,14 +7639,8 @@ function applySidebarPermissions() {
   }
 }
 
-function nav(page) {
-  // Gate auth-required pages for guests
-  if (AUTH_REQUIRED_PAGES.includes(page) && !window._authUser) {
-    showAuthScreen();
-    showSignIn();
-    toast(`Please sign in to access ${TITLES[page] || page}`, 'info');
-    return;
-  }
+// ── Internal nav renderer (does NOT touch browser history) ────────────────────
+function _renderPage(page) {
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
   const targetPage = document.getElementById('page-'+page);
@@ -7689,6 +7683,50 @@ function nav(page) {
   if(page==='settings')  loadSettings();
   if(page==='account')   loadAccountPage();
 }
+
+// ── Public nav — pushes browser history so Back button works ──────────────────
+function nav(page) {
+  // Gate auth-required pages for guests
+  if (AUTH_REQUIRED_PAGES.includes(page) && !window._authUser) {
+    showAuthScreen();
+    showSignIn();
+    toast(`Please sign in to access ${TITLES[page] || page}`, 'info');
+    return;
+  }
+  // Push a history entry so the browser Back button returns to the previous page
+  // instead of closing / leaving the app. Use hash-based routing so it works
+  // both on file:// and hosted origins.
+  const currentHash = location.hash.replace('#', '') || '';
+  if (currentHash !== page) {
+    history.pushState({ page }, '', '#' + page);
+  }
+  _renderPage(page);
+}
+
+// ── Handle Back / Forward browser navigation ──────────────────────────────────
+window.addEventListener('popstate', (e) => {
+  const page = (e.state && e.state.page)
+    ? e.state.page
+    : (location.hash.replace('#', '') || 'guest');
+  // Auth gate: if popping back to a protected page while logged out, bounce to guest
+  if (AUTH_REQUIRED_PAGES.includes(page) && !window._authUser) {
+    history.replaceState({ page: 'guest' }, '', '#guest');
+    _renderPage('guest');
+    return;
+  }
+  _renderPage(page);
+});
+
+// ── On first load, honour the hash if present ─────────────────────────────────
+(function initHashRouting() {
+  const hash = location.hash.replace('#', '');
+  if (hash && hash !== 'guest') {
+    // Replace initial state so the very first Back press goes to guest/landing
+    history.replaceState({ page: hash }, '', '#' + hash);
+  } else {
+    history.replaceState({ page: 'guest' }, '', location.href.split('#')[0]);
+  }
+})();
 
 // ── Toast ─────────────────────────────────────
 let _tt;
