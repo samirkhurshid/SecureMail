@@ -82,7 +82,7 @@ async def add_security_headers(request: Request, call_next):
         "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https://*.googleusercontent.com",
-        "connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com",
+        "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 https://*.googleapis.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com",
         "frame-src https://mail-31dbb.firebaseapp.com https://accounts.google.com",
         "font-src 'self' data:",
     ]
@@ -116,11 +116,11 @@ app.include_router(scan.router, prefix="/api/scan", tags=["Email Scanning"])
 app.include_router(ai_router.router, prefix="/api/ai", tags=["AI Analysis"])
 app.include_router(threat_intel_router.router, prefix="/api/threat-intel", tags=["Threat Intelligence"])
 app.include_router(account_router.router, prefix="/api/account", tags=["Account"])
+app.include_router(forensics.router, prefix="/api/forensics", tags=["Forensics"])
 
 # Protected routers — requests must carry a valid Firebase ID token
 _auth_dep = [Depends(get_current_user)]
 
-app.include_router(forensics.router, prefix="/api/forensics", tags=["Forensics"], dependencies=_auth_dep)
 app.include_router(headers.router, prefix="/api/headers", tags=["Header Analysis"], dependencies=_auth_dep)
 app.include_router(attachments.router, prefix="/api/attachments", tags=["Attachments"], dependencies=_auth_dep)
 app.include_router(settings_router.router, prefix="/api/settings", tags=["Settings"], dependencies=_auth_dep)

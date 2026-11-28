@@ -1,5 +1,5 @@
 """
-SecureMail v4.0 — Geolocation & SMTP Hop Trajectory Engine
+SecureMail v4.5 — Geolocation & SMTP Hop Trajectory Engine
 Analyzes email Received: headers to trace physical server hops, geolocate MTA IP addresses,
 calculate relay latency deltas, and detect routing anomalies.
 """

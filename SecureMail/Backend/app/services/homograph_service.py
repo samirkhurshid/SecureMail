@@ -1,5 +1,5 @@
 """
-SecureMail v4.0 — Advanced IDN Homograph & Typosquatting Defense Engine.
+SecureMail v4.5 — Advanced IDN Homograph & Typosquatting Defense Engine.
 Detects Punycode obfuscation, Cyrillic/Greek/Latin homoglyphs, Damerau-Levenshtein transpositions,
 combosquatting, subdomain deception traps, and unauthorized brand impersonations across 100+ global brands.
 Includes cloud infrastructure whitelist and strict non-ASCII Unicode vs ASCII digit separation.

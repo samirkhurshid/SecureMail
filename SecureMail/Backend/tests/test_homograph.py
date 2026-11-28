@@ -1,5 +1,5 @@
 """
-Unit tests for SecureMail v4.0 IDN Homograph & Typosquatting Engine (Phase 1.2).
+Unit tests for SecureMail v4.5 IDN Homograph & Typosquatting Engine (Phase 1.2).
 """
 
 import pytest

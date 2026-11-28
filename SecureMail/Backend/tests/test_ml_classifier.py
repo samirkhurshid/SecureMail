@@ -1,5 +1,5 @@
 """
-Unit tests for SecureMail v4.0 Hybrid Local ML Phishing Classifier (Phase 1.3).
+Unit tests for SecureMail v4.5 Hybrid Local ML Phishing Classifier (Phase 1.3).
 """
 
 import pytest

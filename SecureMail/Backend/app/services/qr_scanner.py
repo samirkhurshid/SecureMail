@@ -1,5 +1,5 @@
 """
-SecureMail v4.0 — Quishing (QR Code Phishing) Computer Vision & Threat Engine.
+SecureMail v4.5 — Quishing (QR Code Phishing) Computer Vision & Threat Engine.
 Extracts inline CID images, file attachments, and HTML base64 data URIs from emails,
 decodes embedded QR codes using multi-stage OpenCV image preprocessing, and evaluates
 destination URLs against threat intelligence.

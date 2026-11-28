@@ -63,12 +63,57 @@ def save_forensic_log(result: dict, user_id: Optional[str] = None, user_email: O
     return log_id
 
 
-# NOTE: At higher log volumes (100s+), this should move to a per-user subfolder or SQLite instead of scanning all files.
-def get_all_logs(user_id: Optional[str] = None, user_email: Optional[str] = None) -> List[Dict]:
+from datetime import datetime, timezone
+
+
+def _parse_timestamp(dt_val) -> Optional[float]:
+    """Parse ISO or SQL timestamp string into epoch float timestamp."""
+    if not dt_val:
+        return None
+    if isinstance(dt_val, (int, float)):
+        return float(dt_val)
+    if isinstance(dt_val, str):
+        try:
+            clean = dt_val.strip().replace("Z", "+00:00")
+            dt = datetime.fromisoformat(clean)
+            return dt.timestamp()
+        except Exception:
+            try:
+                dt = datetime.strptime(dt_val[:19], "%Y-%m-%d %H:%M:%S")
+                return dt.replace(tzinfo=timezone.utc).timestamp()
+            except Exception:
+                return None
+    return None
+
+
+def get_timeframe_cutoff(timeframe: Optional[str]) -> Optional[float]:
+    """Return unix timestamp cutoff for standard timeframes (24h, 7d, 30d)."""
+    if not timeframe or not isinstance(timeframe, str):
+        return None
+    tf = timeframe.lower().strip()
+    if tf in ("all", "all_time", "alltime"):
+        return None
+    now_ts = time.time()
+    if tf == "24h":
+        return now_ts - 24 * 3600
+    elif tf == "7d":
+        return now_ts - 7 * 86400
+    elif tf == "30d":
+        return now_ts - 30 * 86400
+    return None
+
+
+def get_all_logs(
+    user_id: Optional[str] = None, 
+    user_email: Optional[str] = None,
+    timeframe: Optional[str] = None,
+    allow_all: bool = False
+) -> List[Dict]:
     """
-    Return logs sorted newest-first with caching and per-user filtering.
-    Pre-auth legacy logs (missing user_id) are kept untouched on disk for manual/audit reference,
-    but excluded from API responses whenever user_id or user_email is specified.
+    Return logs sorted newest-first with strict per-account sandboxing and timeframe filtering.
+    - If allow_all is True (e.g. admin with scans:read_all), returns all logs on disk.
+    - If user_id or user_email is provided, returns ONLY logs owned by that account.
+    - If user_id and user_email are None and allow_all is False (guest account), returns EMPTY list.
     """
     global _CACHE, _CACHE_TIME
     now = time.time()
@@ -84,7 +129,6 @@ def get_all_logs(user_id: Optional[str] = None, user_email: Optional[str] = None
             try:
                 with open(fpath, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    # Normalise: ensure log_id and sender_email always present
                     if "log_id" not in data:
                         data["log_id"] = data.get("scan_id", fname.replace(".json", ""))
                     if "sender_email" not in data:
@@ -97,24 +141,51 @@ def get_all_logs(user_id: Optional[str] = None, user_email: Optional[str] = None
         _CACHE = raw_logs
         _CACHE_TIME = now
 
-    # Filter logs by user_id or user_email if provided
-    if user_id or user_email:
-        filtered = []
+    # Enforce strict account isolation
+    if allow_all:
+        filtered = list(raw_logs)
+    elif user_id or user_email:
+        u_email_clean = user_email.strip().lower() if user_email else None
+        u_id_clean = str(user_id).strip() if user_id else None
+        user_matched = []
         for log in raw_logs:
-            l_uid = log.get("user_id")
-            l_email = log.get("user_email")
-            if user_id and l_uid == user_id:
-                filtered.append(log)
-            elif user_email and (l_email == user_email or l_uid == user_email):
-                filtered.append(log)
-        return filtered
-    return raw_logs
+            l_uid = str(log.get("user_id") or "").strip()
+            l_email = str(log.get("user_email") or "").strip().lower()
+            
+            matches = False
+            if u_id_clean and l_uid == u_id_clean:
+                matches = True
+            elif u_email_clean and (l_email == u_email_clean or l_uid.lower() == u_email_clean):
+                matches = True
+            
+            if matches:
+                user_matched.append(log)
+        filtered = user_matched
+    else:
+        # Guest account (no credentials): NEVER leak any account scans
+        return []
+
+    # Apply timeframe filter if requested
+    cutoff = get_timeframe_cutoff(timeframe)
+    if cutoff is not None:
+        timed_logs = []
+        for log in filtered:
+            ts = _parse_timestamp(log.get("scanned_at"))
+            if ts is not None and ts >= cutoff:
+                timed_logs.append(log)
+        filtered = timed_logs
+
+    return filtered
 
 
-def get_log_by_id(log_id: str, user_id: Optional[str] = None, user_email: Optional[str] = None) -> Optional[Dict]:
+def get_log_by_id(
+    log_id: str, 
+    user_id: Optional[str] = None, 
+    user_email: Optional[str] = None,
+    allow_all: bool = False
+) -> Optional[Dict]:
     """
-    Fetch a single log by ID.
-    If user_id or user_email is provided, verifies ownership before returning.
+    Fetch a single log by ID with strict ownership verification.
     """
     log_dir = get_log_dir()
     path = os.path.join(log_dir, f"{log_id}.json")
@@ -128,11 +199,21 @@ def get_log_by_id(log_id: str, user_id: Optional[str] = None, user_email: Option
             if "sender_email" not in data:
                 data["sender_email"] = data.get("sender", "")
             
-            # Enforce user ownership check
-            if user_id or user_email:
-                l_uid = data.get("user_id")
-                l_email = data.get("user_email")
-                matches = (user_id and l_uid == user_id) or (user_email and (l_email == user_email or l_uid == user_email))
+            # Enforce user ownership check unless allow_all is True
+            if not allow_all:
+                if not user_id and not user_email:
+                    return None
+                u_email_clean = user_email.strip().lower() if user_email else None
+                u_id_clean = str(user_id).strip() if user_id else None
+                l_uid = str(data.get("user_id") or "").strip()
+                l_email = str(data.get("user_email") or "").strip().lower()
+                
+                matches = False
+                if u_id_clean and l_uid == u_id_clean:
+                    matches = True
+                elif u_email_clean and (l_email == u_email_clean or l_uid.lower() == u_email_clean):
+                    matches = True
+                
                 if not matches:
                     return None
             return data
@@ -140,37 +221,37 @@ def get_log_by_id(log_id: str, user_id: Optional[str] = None, user_email: Option
         return None
 
 
-def delete_log_by_id(log_id: str, user_id: Optional[str] = None, user_email: Optional[str] = None) -> bool:
+def delete_log_by_id(
+    log_id: str, 
+    user_id: Optional[str] = None, 
+    user_email: Optional[str] = None,
+    allow_all: bool = False
+) -> bool:
     """
-    Delete a log by ID.
-    Only deletes if the log's stored user_id or user_email matches.
+    Delete a log by ID after verifying user ownership.
     """
+    log = get_log_by_id(log_id, user_id=user_id, user_email=user_email, allow_all=allow_all)
+    if not log:
+        return False
     log_dir = get_log_dir()
     path = os.path.join(log_dir, f"{log_id}.json")
-    if not os.path.exists(path):
-        return False
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            if user_id or user_email:
-                l_uid = data.get("user_id")
-                l_email = data.get("user_email")
-                matches = (user_id and l_uid == user_id) or (user_email and (l_email == user_email or l_uid == user_email))
-                if not matches:
-                    return False
-    except (json.JSONDecodeError, OSError):
-        return False
-
-    os.remove(path)
-    _invalidate_cache()
-    return True
+    if os.path.exists(path):
+        os.remove(path)
+        _invalidate_cache()
+        return True
+    return False
 
 
-def get_stats(user_id: Optional[str] = None, user_email: Optional[str] = None) -> Dict:
+def get_stats(
+    user_id: Optional[str] = None, 
+    user_email: Optional[str] = None,
+    timeframe: Optional[str] = None,
+    allow_all: bool = False
+) -> Dict:
     """
-    Return aggregate statistics filtered by user_id and/or user_email.
+    Return aggregate statistics strictly sandboxed to the user and optional timeframe.
     """
-    logs = get_all_logs(user_id=user_id, user_email=user_email)
+    logs = get_all_logs(user_id=user_id, user_email=user_email, timeframe=timeframe, allow_all=allow_all)
     total = len(logs)
 
     by_risk: Dict[str, int] = {
@@ -185,7 +266,6 @@ def get_stats(user_id: Optional[str] = None, user_email: Optional[str] = None) -
         level = log.get("risk_level", "unknown").lower()
         by_risk[level] = by_risk.get(level, 0) + 1
 
-        # Only aggregate genuine threat types for detected threat levels
         if level in ("critical", "high", "medium", "low"):
             for threat in log.get("threat_types", []):
                 if threat and threat.lower() not in ("clean", "unknown"):

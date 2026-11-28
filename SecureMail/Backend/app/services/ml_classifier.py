@@ -1,5 +1,5 @@
 """
-Rule-Based Probabilistic Scoring Engine for SecureMail v4.0.
+Rule-Based Probabilistic Scoring Engine for SecureMail v4.5.
 
 Provides fast (< 5ms), zero-network-dependency, probabilistic phishing scoring
 by vectorizing 30+ engineered lexical, structural, psychological, and authentication
@@ -296,7 +296,7 @@ def predict_phishing_probability(parsed_email: Dict[str, Any], extra_heuristics:
         "probability": round(probability, 4),
         "percentage": round(probability * 100, 1),
         "confidence": confidence,
-        "model_version": "v4.0-heuristic-ensemble",
+        "model_version": "v4.5-heuristic-ensemble",
         "inference_duration_ms": duration_ms,
         "feature_count": len(features),
         "top_signals": top_signals,

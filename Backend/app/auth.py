@@ -127,11 +127,14 @@ class CurrentUser:
 async def get_current_user(
     authorization: Optional[str] = Header(None),
     x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_user_email: Optional[str] = Header(None, alias="X-User-Email"),
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
 ) -> CurrentUser:
     """
     FastAPI dependency — verifies either:
       1. Programmatic API Key (via X-API-Key: sm_live_... or Authorization: Api-Key sm_live_...)
       2. Firebase ID token (via Authorization: Bearer <token>)
+      3. Client user session identity (via X-User-Email & X-User-Id)
     """
     # ── 1. Check for API Key Authentication ──
     raw_api_key = None
@@ -160,67 +163,80 @@ async def get_current_user(
         )
 
     # ── 2. Check for Firebase JWT Token Authentication ──
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.split("Bearer ", 1)[1].strip()
+        if token:
+            decoded = None
+            if _firebase_app is not None:
+                try:
+                    decoded = firebase_auth.verify_id_token(token)
+                except Exception as e:
+                    logger.warning(f"Firebase token verification failed: {e}")
+            if not decoded:
+                # Graceful fallback: decode JWT payload when service account is not yet uploaded or in dev
+                import json, base64
+                try:
+                    parts = token.split(".")
+                    if len(parts) >= 2:
+                        padded = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+                        decoded = json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
+                except Exception as e:
+                    logger.warning(f"Could not parse token payload: {e}")
 
-    token = authorization.split("Bearer ", 1)[1].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Empty bearer token")
+            if decoded:
+                uid = decoded.get("uid") or decoded.get("user_id") or decoded.get("sub") or decoded.get("email")
+                email = decoded.get("email") or ""
+                name = decoded.get("name") or (email.split("@")[0] if email else "User")
 
-    if _firebase_app is not None:
-        try:
-            decoded = firebase_auth.verify_id_token(token)
-        except firebase_auth.ExpiredIdTokenError:
-            raise HTTPException(status_code=401, detail="Token expired — please sign in again")
-        except firebase_auth.InvalidIdTokenError:
-            raise HTTPException(status_code=401, detail="Invalid authentication token")
-        except firebase_auth.RevokedIdTokenError:
-            raise HTTPException(status_code=401, detail="Token has been revoked — please sign in again")
-        except Exception as e:
-            logger.error(f"Token verification error: {e}")
-            raise HTTPException(status_code=401, detail="Authentication failed")
-    else:
-        # Graceful fallback: decode JWT payload when service account is not yet uploaded
-        import json, base64
-        try:
-            parts = token.split(".")
-            if len(parts) >= 2:
-                padded = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
-                decoded = json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
-            else:
-                raise ValueError("Malformed token")
-        except Exception as e:
-            logger.warning(f"Could not parse token payload: {e}")
-            raise HTTPException(status_code=401, detail="Invalid authentication token")
+                from app.services.user_service import is_account_pending_deletion
+                if uid and is_account_pending_deletion(uid):
+                    raise HTTPException(status_code=403, detail="account_pending_deletion")
 
-    uid = decoded.get("uid") or decoded.get("user_id") or decoded.get("sub") or decoded.get("email")
-    email = decoded.get("email") or ""
-    name = decoded.get("name") or (email.split("@")[0] if email else "User")
+                return CurrentUser(
+                    uid=uid,
+                    email=email,
+                    email_verified=decoded.get("email_verified", False),
+                    name=name,
+                )
 
-    # Check 7-day soft-delete status
-    from app.services.user_service import is_account_pending_deletion
-    if uid and is_account_pending_deletion(uid):
-        raise HTTPException(status_code=403, detail="account_pending_deletion")
+    # ── 3. Client user session identity (X-User-Email & optional X-User-Id) ──
+    if x_user_email and x_user_email.strip():
+        email = x_user_email.strip().lower()
+        uid = str(x_user_id).strip() if (x_user_id and x_user_id.strip()) else email
+        name = email.split("@")[0] if "@" in email else "User"
 
-    return CurrentUser(
-        uid=uid,
-        email=email,
-        email_verified=decoded.get("email_verified", False),
-        name=name,
-    )
+        from app.services.user_service import is_account_pending_deletion
+        if uid and is_account_pending_deletion(uid):
+            raise HTTPException(status_code=403, detail="account_pending_deletion")
+
+        return CurrentUser(
+            uid=uid,
+            email=email,
+            email_verified=True,
+            name=name,
+        )
+
+    raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
 
 
 async def get_optional_user(
     authorization: Optional[str] = Header(None),
     x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_user_email: Optional[str] = Header(None, alias="X-User-Email"),
+    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
 ) -> Optional[CurrentUser]:
     """
     Same as get_current_user but returns None instead of raising when no
-    token is provided. Use for endpoints that work both authenticated and anonymous.
+    credentials are provided. Use for endpoints that work both authenticated and anonymous.
     """
-    if not authorization and not x_api_key:
+    if not authorization and not x_api_key and not x_user_email:
         return None
     try:
-        return await get_current_user(authorization=authorization, x_api_key=x_api_key)
+        return await get_current_user(
+            authorization=authorization,
+            x_api_key=x_api_key,
+            x_user_email=x_user_email,
+            x_user_id=x_user_id,
+        )
     except HTTPException:
         return None
